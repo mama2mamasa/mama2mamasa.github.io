@@ -1,6 +1,8 @@
 // من أم لأم: Instagram carousel renderer (1080x1350, 4:5)
 // Usage: node ig/kit/render.js <spec.json> <out_dir>
 // Writes out_dir/01.png, 02.png ... (2160x2700 at deviceScaleFactor 2)
+// Product photos: "image" on cover/product, "imageA"/"imageB" on compare (and cover, for two products) (local file path,
+// absolute or relative to the spec file). White/transparent margins are trimmed automatically.
 // In any text, wrap words in [[...]] to color them coral.
 const fs = require('fs');
 const path = require('path');
@@ -72,7 +74,7 @@ h2{font-family:Messiri;font-weight:700;font-size:68px;line-height:1.35;margin-bo
 .box h4 svg{width:36px;height:36px}
 .box.yes{background:var(--mint)} .box.yes h4{color:var(--teal)}
 .box.no{background:var(--blush)} .box.no h4{color:var(--coral)}
-.cmp{background:var(--paper);border:2px solid var(--line);border-radius:36px;overflow:hidden}
+.cmp{background:var(--paper);border:2px solid var(--line);border-radius:36px;overflow:hidden;flex:none}
 .cmp .head{display:grid;grid-template-columns:1.05fr 1fr 1fr}
 .cmp .head div{padding:32px 20px;text-align:center;font-family:Messiri;font-weight:700;font-size:36px;line-height:1.3;display:flex;align-items:center;justify-content:center}
 .cmp .head .a{background:var(--coral);color:#fff}
@@ -83,6 +85,30 @@ h2{font-family:Messiri;font-weight:700;font-size:68px;line-height:1.35;margin-bo
 .ck{display:inline-flex;width:44px;height:44px;color:var(--teal);vertical-align:middle;margin-inline-end:6px}.ck svg{width:44px;height:44px}
 .verdict{margin-top:30px;background:var(--blush);border-radius:30px;padding:32px 40px;font-size:34px;line-height:1.6;font-weight:500}
 .verdict b{color:var(--coral);font-family:Messiri;font-size:36px}
+.shot{background:#fff;border:2px solid var(--line);border-radius:36px;display:flex;align-items:center;justify-content:center;padding:36px;min-height:0}
+.shot img{max-width:100%;max-height:100%;object-fit:contain;display:block}
+.cover-img{justify-content:flex-start;padding-top:20px}
+.cover-img .pill{margin-bottom:28px}
+.cover-img h1{font-size:80px;line-height:1.28}
+.cover-img .lead{font-size:35px;line-height:1.6;margin-top:20px}
+.shot.two{gap:40px}.shot.two img{max-width:calc(50% - 20px)}
+.cover-img .shot{flex:1 1 0;margin-top:36px;min-height:360px}
+.prod-img .shot{flex:0 0 400px;margin-bottom:-2px;border-bottom:0;border-radius:36px 36px 0 0;padding:34px 40px 10px}
+.prod-img .card{padding:26px 50px 36px;border-top:0;border-radius:0 0 36px 36px}
+.prod-img .brandname{font-size:27px}
+.prod-img .pname{font-size:50px;margin:4px 0 18px}
+.prod-img .pts{gap:10px}
+.prod-img .pt{font-size:32px;line-height:1.5}
+.prod-img .pt svg{width:38px;height:38px}
+.prod-img .fit{margin-top:22px}
+.prod-img .box{padding:24px 28px;font-size:30px;line-height:1.5}
+.prod-img .box h4{font-size:33px;margin-bottom:6px}
+.cmp .photos{display:grid;grid-template-columns:1.05fr 1fr 1fr}
+.cmp .photos div{height:215px;padding:20px;display:flex;align-items:center;justify-content:center}
+.cmp .photos img{max-width:100%;max-height:100%;object-fit:contain}
+.cmp-img .head div{padding:18px 14px;font-size:33px}
+.cmp-img .row div{padding:14px 16px;font-size:29px}
+.cmp-img .verdict{margin-top:24px;padding:24px 34px;font-size:32px}
 .cta{align-items:center;text-align:center}
 .cta .heart{width:150px;margin-bottom:40px}
 .cta h2{margin-bottom:24px}
@@ -92,6 +118,43 @@ h2{font-family:Messiri;font-weight:700;font-size:68px;line-height:1.35;margin-bo
 .disc{margin-top:28px;font-size:26px;color:var(--muted)}
 `;
 
+const shot = (...srcs) => `<div class="shot${srcs.length > 1 ? ' two' : ''}">${srcs.map(u => `<img src="${u}">`).join('')}</div>`;
+const photosOf = s => (s.imageA && s.imageB ? [s.imageA, s.imageB] : s.image ? [s.image] : []);
+
+const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
+// Read a local photo, trim its white/transparent margins, return a data URL.
+async function loadPhoto(page, file) {
+  const mime = MIME[path.extname(file).toLowerCase()];
+  if (!mime) throw new Error('unsupported image type: ' + file);
+  const url = `data:${mime};base64,` + fs.readFileSync(file).toString('base64');
+  const out = await page.evaluate(async url => {
+    const img = new Image();
+    img.src = url;
+    try { await img.decode(); } catch { return null; }
+    const k = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.round(img.naturalWidth * k), h = Math.round(img.naturalHeight * k);
+    const c = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      if (d[i + 3] > 12 && Math.min(d[i], d[i + 1], d[i + 2]) < 252) {
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+    }
+    if (x1 < 0) return null;
+    const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+    const o = Object.assign(document.createElement('canvas'), { width: cw, height: ch });
+    o.getContext('2d').drawImage(c, x0, y0, cw, ch, 0, 0, cw, ch);
+    return { url: o.toDataURL('image/png'), size: Math.max(cw, ch) };
+  }, url);
+  if (!out) throw new Error('not a readable product photo: ' + file);
+  if (out.size < 500) console.warn(`WARNING low resolution photo (${out.size}px): ${file}`);
+  return out.url;
+}
+
 function slideHTML(s, i, n) {
   const last = i === n - 1;
   const top = `<div class="top"><div class="brand"><span class="logo">${HEART('#FAF5EF')}</span>من أم لأم</div><div class="count">${AD(i + 1)} / ${AD(n)}</div></div>`;
@@ -100,7 +163,7 @@ function slideHTML(s, i, n) {
   switch (s.type) {
     case 'cover':
       deco = `<div class="bg"><div class="deco">${HEART('#F3DCD4', .7)}</div></div>`;
-      main = `<div class="main">${s.pill ? `<span class="pill">${esc(s.pill)}</span>` : ''}<h1>${rich(s.title)}</h1>${s.sub ? `<p class="lead">${rich(s.sub)}</p>` : ''}<span class="rule"></span></div>`;
+      main = `<div class="main${photosOf(s).length ? ' cover-img' : ''}">${s.pill ? `<span class="pill">${esc(s.pill)}</span>` : ''}<h1>${rich(s.title)}</h1>${s.sub ? `<p class="lead">${rich(s.sub)}</p>` : ''}${photosOf(s).length ? shot(...photosOf(s)) : '<span class="rule"></span>'}</div>`;
       break;
     case 'fact':
       deco = `<div class="bg"><div class="deco2">${HEART('#F3DCD4', .8)}</div></div>`;
@@ -110,11 +173,11 @@ function slideHTML(s, i, n) {
       main = `<div class="main">${s.label ? `<span class="pill">${esc(s.label)}</span>` : ''}<h2>${rich(s.title)}</h2><div class="items">${(s.items || []).map((t, k) => `<div class="item"><span class="num">${AD(k + 1)}</span><span>${rich(t)}</span></div>`).join('')}</div></div>`;
       break;
     case 'product':
-      main = `<div class="main"><div class="card">${s.brand ? `<div class="brandname">${esc(s.brand)}</div>` : ''}<div class="pname">${rich(s.name)}</div><div class="pts">${(s.points || []).map(t => `<div class="pt">${CHECK}<span>${rich(t)}</span></div>`).join('')}</div></div>
+      main = `<div class="main${s.image ? ' prod-img' : ''}">${s.image ? shot(s.image) : ''}<div class="card">${s.brand ? `<div class="brandname">${esc(s.brand)}</div>` : ''}<div class="pname">${rich(s.name)}</div><div class="pts">${(s.points || []).map(t => `<div class="pt">${CHECK}<span>${rich(t)}</span></div>`).join('')}</div></div>
         <div class="fit"><div class="box yes"><h4>${CHECK}يناسبك لو</h4>${rich(s.fit)}</div><div class="box no"><h4>${CROSS}ما يناسبك لو</h4>${rich(s.nofit)}</div></div></div>`;
       break;
     case 'compare':
-      main = `<div class="main">${s.title ? `<h2 style="font-size:58px;margin-bottom:34px">${rich(s.title)}</h2>` : ''}<div class="cmp"><div class="head"><div></div><div class="a">${rich(s.a)}</div><div class="b">${rich(s.b)}</div></div>${(s.rows || []).map(r => `<div class="row"><div class="l">${rich(r[0])}</div><div>${cell(r[1])}</div><div>${cell(r[2])}</div></div>`).join('')}</div>${s.verdict ? `<div class="verdict"><b>الخلاصة: </b>${rich(s.verdict)}</div>` : ''}</div>`;
+      main = `<div class="main${s.imageA && s.imageB ? ' cmp-img' : ''}">${s.title ? `<h2 style="font-size:58px;margin-bottom:${s.imageA && s.imageB ? 22 : 34}px">${rich(s.title)}</h2>` : ''}<div class="cmp">${s.imageA && s.imageB ? `<div class="photos"><div></div><div><img src="${s.imageA}"></div><div><img src="${s.imageB}"></div></div>` : ''}<div class="head"><div></div><div class="a">${rich(s.a)}</div><div class="b">${rich(s.b)}</div></div>${(s.rows || []).map(r => `<div class="row"><div class="l">${rich(r[0])}</div><div>${cell(r[1])}</div><div>${cell(r[2])}</div></div>`).join('')}</div>${s.verdict ? `<div class="verdict"><b>الخلاصة: </b>${rich(s.verdict)}</div>` : ''}</div>`;
       break;
     case 'cta':
       main = `<div class="main cta"><div class="heart">${HEART('#E4605A')}</div><h2>${rich(s.title || 'احفظي المنشور\nعشان ترجعين له')}</h2><div class="chips"><div class="chip">🔖 احفظيه لوقت الحاجة</div><div class="chip">🔗 الرابط في البايو</div></div>${s.question ? `<p class="q">${rich(s.question)}</p>` : ''}<p class="disc">(رابط عمولة) #إعلان · السعر يتغير، شيكي عليه من الرابط</p></div>`;
@@ -134,11 +197,15 @@ function slideHTML(s, i, n) {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1080, height: 1350 }, deviceScaleFactor: 2 });
   const files = [];
+  const specDir = path.dirname(path.resolve(specPath));
+  for (const s of slides) for (const key of ['image', 'imageA', 'imageB'])
+    if (s[key]) s[key] = await loadPhoto(page, path.resolve(specDir, s[key]));
+  if (!slides.some(s => s.image || s.imageA)) console.warn('WARNING no product photo in this carousel');
   for (let i = 0; i < slides.length; i++) {
     const html = path.join(outDir, `.slide${i}.html`);
     fs.writeFileSync(html, slideHTML(slides[i], i, slides.length));
     await page.goto('file://' + html);
-    await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(() => Promise.all([document.fonts.ready, ...[...document.images].map(i => i.decode())]));
     // overflow check: main content must fit between header and footer
     const over = await page.evaluate(() => { const m = document.querySelector('.main'); return m.scrollHeight > m.clientHeight + 2; });
     if (over) console.warn(`WARNING slide ${i + 1}: content overflows, shorten the text`);
